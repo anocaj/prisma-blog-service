@@ -1,0 +1,1 @@
+export { registerBlogRoutes } from './blogRoutes.js';
