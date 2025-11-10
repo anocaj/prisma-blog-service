@@ -1,42 +1,34 @@
-import type { Pool } from 'pg';
 import type { BlogRepository, PostRepository } from '../repositories/index.js';
 import type { Blog, BlogWithPosts, CreateBlogInput, CreatePostInput } from '../models/index.js';
+import type { TransactionManager } from '../db/TransactionManager.js';
 
 export class BlogService {
   constructor(
-    private pool: Pool,
+    private txManager: TransactionManager,
     private blogRepository: BlogRepository,
     private postRepository: PostRepository
   ) {}
 
-  // Create blog with optional posts in a single atomic transaction
+  /**
+   * Create blog with optional posts in a single atomic transaction.
+   * If any operation fails, the entire transaction is rolled back.
+   */
   async createBlog(input: CreateBlogInput): Promise<BlogWithPosts> {
-    const client = await this.pool.connect();
+    return this.txManager.executeInTransaction(async (ctx) => {
+      // Create the blog within the transaction
+      const blog = await this.blogRepository.create(input, ctx);
 
-    try {
-      await client.query('BEGIN');
-
-      // Create the blog
-      const blog = await this.blogRepository.create(input, client);
-
-      // Create posts if provided
+      // Create posts if provided, all within the same transaction
       let posts: any[] = [];
       if (input.posts && input.posts.length > 0) {
-        posts = await this.postRepository.createMany(blog.id, input.posts, client);
+        posts = await this.postRepository.createMany(blog.id, input.posts, ctx);
       }
-
-      await client.query('COMMIT');
 
       return {
         ...blog,
         posts,
       };
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   // Add a post to an existing blog

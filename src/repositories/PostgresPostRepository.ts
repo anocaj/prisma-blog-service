@@ -1,12 +1,14 @@
-import type { Pool, PoolClient } from 'pg';
+import type { Pool } from 'pg';
 import type { Post, CreatePostInput } from '../models/index.js';
 import type { PostRepository } from './PostRepository.js';
+import type { TransactionContext } from '../db/TransactionManager.js';
+import { PostgresTransactionManager } from '../db/PostgresTransactionManager.js';
 
 export class PostgresPostRepository implements PostRepository {
   constructor(private pool: Pool) {}
 
-  async create(blogId: number, input: CreatePostInput, client?: PoolClient): Promise<Post> {
-    const executor = client || this.pool;
+  async create(blogId: number, input: CreatePostInput, ctx?: TransactionContext): Promise<Post> {
+    const executor = ctx ? PostgresTransactionManager.getClient(ctx) : this.pool;
 
     const result = await executor.query(
       `INSERT INTO posts (title, content, blog_id)
@@ -19,8 +21,8 @@ export class PostgresPostRepository implements PostRepository {
     return this.mapRowToPost(row);
   }
 
-  async createMany(blogId: number, inputs: CreatePostInput[], client?: PoolClient): Promise<Post[]> {
-    const executor = client || this.pool;
+  async createMany(blogId: number, inputs: CreatePostInput[], ctx?: TransactionContext): Promise<Post[]> {
+    const executor = ctx ? PostgresTransactionManager.getClient(ctx) : this.pool;
 
     if (inputs.length === 0) {
       return [];
@@ -46,8 +48,8 @@ export class PostgresPostRepository implements PostRepository {
     return result.rows.map(row => this.mapRowToPost(row));
   }
 
-  async findByBlogId(blogId: number, client?: PoolClient): Promise<Post[]> {
-    const executor = client || this.pool;
+  async findByBlogId(blogId: number): Promise<Post[]> {
+    const executor = this.pool;
 
     const result = await executor.query(
       `SELECT id, title, content, blog_id, created_at, updated_at

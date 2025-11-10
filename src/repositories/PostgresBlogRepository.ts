@@ -1,12 +1,15 @@
-import type { Pool, PoolClient } from 'pg';
+import type { Pool } from 'pg';
 import type { Blog, CreateBlogInput } from '../models/index.js';
 import type { BlogRepository } from './BlogRepository.js';
+import type { TransactionContext } from '../db/TransactionManager.js';
+import { PostgresTransactionManager } from '../db/PostgresTransactionManager.js';
 
 export class PostgresBlogRepository implements BlogRepository {
   constructor(private pool: Pool) {}
 
-  async create(input: CreateBlogInput, client?: PoolClient): Promise<Blog> {
-    const executor = client || this.pool;
+  async create(input: CreateBlogInput, ctx?: TransactionContext): Promise<Blog> {
+    // Use transaction client if in a transaction, otherwise use pool
+    const executor = ctx ? PostgresTransactionManager.getClient(ctx) : this.pool;
 
     const result = await executor.query(
       `INSERT INTO blogs (name, slug)
@@ -19,8 +22,8 @@ export class PostgresBlogRepository implements BlogRepository {
     return this.mapRowToBlog(row);
   }
 
-  async findBySlug(slug: string, client?: PoolClient): Promise<Blog | null> {
-    const executor = client || this.pool;
+  async findBySlug(slug: string): Promise<Blog | null> {
+    const executor = this.pool;
 
     const result = await executor.query(
       `SELECT id, name, slug, created_at, updated_at
