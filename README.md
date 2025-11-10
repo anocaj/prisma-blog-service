@@ -418,64 +418,39 @@ The service is already stateless, so scaling horizontally is straightforward. De
 
 ### 5. How would you change the architecture to allow for models that are stored in different databases? E.g. posts are stored in Cassandra and blogs are stored in Postgres.
 
-**The core challenge**: Losing ACID transactions across databases. When you create a blog with posts, you can't atomically commit both anymore. If Postgres succeeds but Cassandra fails, you have an orphaned blog. If Cassandra succeeds but your app crashes before acknowledging, you might retry and create duplicate posts.
+This requires changes at two levels: database schema and application architecture. The core challenge is losing ACID transactions - you can't atomically commit to both databases, so you need compensating strategies.
 
-**Why the Repository Pattern helps:**
+**Database / Data Model Level:**
 
-The service layer already depends on `BlogRepository` and `PostRepository` interfaces, not specific implementations. Swapping databases means implementing new repository classes, nothing else changes in the business logic. This is why we chose this pattern upfront - the CTO mentioned database swapping as a future concern.
+- **Remove foreign key constraint**: Current posts table has `FOREIGN KEY (blog_id) REFERENCES blogs(id)`. This can't exist across databases. Remove the constraint, keep `blog_id` as indexed column.
+- **Design Cassandra schema for query patterns**: Use `blog_id` as partition key for fast `WHERE blog_id = ?` queries. Add `created_at` as clustering key for sorting posts. Cassandra optimizes for specific access patterns, not normalization.
+- **Migration strategy**: Support posts in both databases during transition. Write new posts to Cassandra, read from both. Gradually migrate existing posts from Postgres to Cassandra. Avoid "big bang" cutover.
 
-```typescript
-// Service stays exactly the same
-class BlogService {
-  constructor(
-    private blogRepo: BlogRepository,  // interface, not concrete class
-    private postRepo: PostRepository   // could be PostgreSQL or Cassandra
-  ) {}
-}
+**Application Level:**
 
-// Just swap implementations
-const blogRepo = new PostgresBlogRepository(pgPool);
-const postRepo = new CassandraPostRepository(cassandraClient);  // new implementation
-```
+- **Repository Pattern enables database swapping**: Service layer depends on `BlogRepository` and `PostRepository` interfaces. Implementing `CassandraPostRepository` doesn't change business logic - just swap the implementation at startup.
 
-**The real problem: distributed transactions**
+- **Handle distributed transactions**: Can't wrap both databases in one transaction. Two approaches:
 
-You can't wrap Postgres and Cassandra in a single transaction. Two approaches:
+  **Saga Pattern** (recommended for this service):
+  - Create blog in Postgres
+  - Try creating posts in Cassandra
+  - If Cassandra fails, compensating action deletes the blog
+  - Simple, no new infrastructure, but brief inconsistency window
 
-**1. Saga Pattern (choreographed transactions)**
-- Create blog in Postgres first
-- Try creating posts in Cassandra
-- If posts fail, run compensating action (delete the blog)
-- If app crashes mid-operation, you need retry logic with idempotency keys
+  **Event-Driven**:
+  - Create blog in Postgres, emit "blog.created" event
+  - Worker consumes event and creates posts in Cassandra asynchronously
+  - Better for scale, but requires message queue (Kafka/RabbitMQ) and accepts eventual consistency
 
-Pros: Simple, no new infrastructure
-Cons: Brief window of inconsistency, compensating logic can fail too, retry complexity
+- **Application-level validation**: Before creating posts, verify the blog exists in Postgres. Referential integrity moves from database constraints to application code.
 
-**2. Event-Driven (eventual consistency)**
-- Create blog in Postgres, return success
-- Emit "blog.created" event to message queue
-- Separate worker creates posts in Cassandra asynchronously
-- If posts fail, retry with exponential backoff
+**Operational trade-offs:**
 
-Pros: Decoupled, easier to scale, natural retry mechanism
-Cons: More infrastructure (Kafka/RabbitMQ), eventual consistency (blog exists without posts temporarily), harder to debug
-
-**Which to choose?**
-- Saga if: You need immediate consistency and have low traffic (can afford synchronous calls)
-- Event-driven if: You need to scale independently, can tolerate eventual consistency, already have message queue infrastructure
-
-For this blog service, I'd start with Saga. It's simpler and the consistency window matters (users expect to see the posts they just created). Move to event-driven only when traffic demands it or when posts become too heavy to create synchronously.
-
-**Data modeling considerations:**
-
-Cassandra requires different thinking than PostgreSQL - you design tables around query patterns (partition keys), not normalization. For posts, you'd use `blog_id` as the partition key so `SELECT * FROM posts WHERE blog_id = ?` is fast. If you need to query posts differently, you'd denormalize into additional tables.
-
-**Operational concerns:**
-
-- **No foreign keys**: Cassandra won't enforce referential integrity. Add application-level validation before creating posts.
-- **Monitoring**: Track "blog created but posts failed" as a metric. Alert if failures exceed acceptable threshold.
-- **Debugging**: Use correlation IDs to trace requests across both databases.
-- **Consistency trade-offs**: Accept that some failures leave partial state (orphaned blogs or missing posts). Add background cleanup jobs if this is unacceptable.
+- No database-level referential integrity (can create posts for non-existent blogs without validation)
+- Eventual consistency during migration and runtime (blog might exist without posts briefly)
+- More complex debugging (correlation IDs needed to trace requests across databases)
+- Need monitoring for partial failures (blog created but posts failed)
 
 ### 6. How would you deploy this architecture in a production-ready way?
 
